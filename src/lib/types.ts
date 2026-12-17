@@ -48,7 +48,8 @@ export type Product = {
   specs: string; // key specifications / power rating
   origin: string; // country of origin
   supplier: string;
-  lotNumber: string; // serial / shipment lot number of current stock
+  lotNumber: string; // batch number of the latest delivery
+  expDate: string; // expiry of the latest delivery, "" = does not expire
   quantity: number; // current quantity in stock
   unit: string;
   unitCost: number; // landed purchase cost per unit (ETB)
@@ -69,7 +70,10 @@ export type StockEntry = {
   quantity: number;
   unitCost: number;
   date: string;
-  lotNumber: string;
+  invoiceNo: string; // supplier / purchase invoice number
+  brand: string;
+  lotNumber: string; // batch number
+  expDate: string; // YYYY-MM-DD, "" = does not expire
   supplier: string;
   note: string;
 };
@@ -85,10 +89,19 @@ export type Payment = {
   reference: string;
 };
 
+/** Sales registers → Finance invoices → Main admin approves (only then does stock decrease) */
+export type SaleStage = "Awaiting invoice" | "Awaiting approval" | "Approved";
+
+export const ROLES = ["Sales", "Finance", "Admin"] as const;
+export type Role = (typeof ROLES)[number];
+
 export type Sale = {
   id: string;
-  invoiceNo: string;
-  vatReceiptNo: string; // VAT receipt / fiscal reference number
+  stage: SaleStage;
+  returnNote: string; // why the admin sent it back to finance, "" if never returned
+  approvedOn: string; // YYYY-MM-DD, "" until approved
+  invoiceNo: string; // "" until finance prepares the invoice
+  vatReceiptNo: string; // VAT number; required once any payment has been received
   date: string;
   productId: string;
   productName: string; // snapshot

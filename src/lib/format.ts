@@ -83,6 +83,10 @@ export type StockStatus = "In stock" | "Low stock" | "Out of stock";
 export const stockStatus = (p: Product): StockStatus =>
   p.quantity <= 0 ? "Out of stock" : p.quantity <= p.reorderLevel ? "Low stock" : "In stock";
 
+export const EXPIRY_WARN_DAYS = 90;
+export const expiryTone = (expDate: string, today = todayISO()) =>
+  !expDate ? "" : expDate < today ? "text-red-600" : daysBetween(today, expDate) <= EXPIRY_WARN_DAYS ? "text-amber-700" : "";
+
 export const SLOW_MOVING_DAYS = 90;
 
 /** Map of productId → most recent sale date */

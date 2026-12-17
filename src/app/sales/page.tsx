@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "@/lib/store";
 import type { Sale } from "@/lib/types";
@@ -14,7 +15,7 @@ const TABS = ["All", "Paid", "Partial", "Unpaid", "Overdue"] as const;
 const PAGE = 25;
 
 export default function SalesPage() {
-  const { sales } = useStore();
+  const { sales, requests, role } = useStore();
   const [q, setQ] = useState("");
   const [tab, setTab] = useState<(typeof TABS)[number]>("All");
   const today = todayISO();
@@ -58,7 +59,7 @@ export default function SalesPage() {
 
   const exportCSV = () =>
     downloadCSV(`broadpharma-sales-${month || "all"}.csv`, [
-      ["Invoice", "VAT receipt / ref", "Date", "Customer", "TIN", "Product ID", "Product", "Qty", "Unit price", "Discount", "Subtotal", "VAT", "Total", "Paid", "Remaining", "Status", "Due date", "Sales person"],
+      ["Invoice", "VAT number", "Date", "Customer", "TIN", "Product ID", "Product", "Qty", "Unit price", "Discount", "Subtotal", "VAT", "Total", "Paid", "Remaining", "Status", "Due date", "Sales person"],
       ...rows.map((s) => [s.invoiceNo, s.vatReceiptNo, s.date, s.customerName, s.customerTin, s.productId, s.productName, s.quantity, s.unitPrice, s.discount, s.subtotal, s.vatAmount, s.total, paidOf(s), remainingOf(s), statusOf(s), s.dueDate, s.salesPerson]),
     ]);
 
@@ -69,11 +70,12 @@ export default function SalesPage() {
     <>
       <PageHeader
         title="Sales"
-        subtitle={`${label} · ${rows.length} invoices`}
+        subtitle={`${label} · ${rows.length} approved invoices`}
         actions={
           <>
             <button className="btn-ghost" onClick={exportCSV}><Icon name="download" /> Export CSV</button>
-            <button className="btn-primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New sale</button>
+            {requests.length > 0 && <Link href="/requests" className="btn-light"><Icon name="clock" /> {requests.length} in progress</Link>}
+            {role !== "Finance" && <button className="btn-primary" onClick={() => setNewOpen(true)}><Icon name="plus" /> New sale</button>}
           </>
         }
       />
@@ -121,7 +123,7 @@ export default function SalesPage() {
                 <th className="th text-right">Paid</th>
                 <th className="th text-right">Remaining</th>
                 <th className="th">Status</th>
-                <th className="th">VAT ref.</th>
+                <th className="th">VAT no.</th>
                 <th className="th text-right"></th>
               </tr>
             </thead>
@@ -146,9 +148,9 @@ export default function SalesPage() {
                         {overdue && <StatusBadge status="Overdue" />}
                       </div>
                     </td>
-                    <td className="td font-mono text-xs text-[var(--ink-2)]">{s.vatReceiptNo}</td>
+                    <td className="td font-mono text-xs text-[var(--ink-2)]">{s.vatReceiptNo || "—"}</td>
                     <td className="td text-right" onClick={(e) => e.stopPropagation()}>
-                      {rem > 0 ? (
+                      {rem > 0 && role !== "Sales" ? (
                         <button className="btn-light px-2.5 py-1 text-xs" onClick={() => setPaying(s)}>
                           <Icon name="cash" className="h-3.5 w-3.5" /> Pay
                         </button>

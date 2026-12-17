@@ -5,12 +5,14 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import { Icon, Logo } from "./Icon";
 import { useStore } from "@/lib/store";
+import { ROLES, type Role } from "@/lib/types";
 import { fmtDate, remainingOf, stockStatus, todayISO } from "@/lib/format";
 import { Loading } from "./ui";
 
 const NAV = [
   { href: "/", label: "Dashboard", icon: "dashboard" },
   { href: "/products", label: "Products & Stock", icon: "box" },
+  { href: "/requests", label: "Sales in Progress", icon: "clock" },
   { href: "/sales", label: "Sales", icon: "cart" },
   { href: "/receivables", label: "Receivables", icon: "wallet" },
   { href: "/analytics", label: "Analytics", icon: "chart" },
@@ -19,16 +21,26 @@ const NAV = [
 export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
-  const { ready, products, sales, resetDemo, toast } = useStore();
+  const { ready, products, sales, requests, role, setRole, resetDemo, toast } = useStore();
 
   const low = products.filter((p) => stockStatus(p) !== "In stock").length;
   const outstanding = sales.filter((s) => remainingOf(s) > 0).length;
+
+  // what this role has to act on; sales people see everything still moving
+  const waiting = requests.filter((s) =>
+    role === "Sales" ? true : s.stage === (role === "Finance" ? "Awaiting invoice" : "Awaiting approval")
+  ).length;
+  const badges: Record<string, [number, string]> = {
+    "/products": [low, "Low / out of stock"],
+    "/receivables": [outstanding, "Invoices with balance"],
+    "/requests": [waiting, role === "Sales" ? "Sales in progress" : "Waiting for you"],
+  };
 
   const nav = (
     <nav className="flex flex-1 flex-col gap-1 px-3">
       {NAV.map((n) => {
         const active = n.href === "/" ? path === "/" : path.startsWith(n.href);
-        const count = n.href === "/products" ? low : n.href === "/receivables" ? outstanding : 0;
+        const [count, countTitle] = badges[n.href] ?? [0, ""];
         return (
           <Link
             key={n.href}
@@ -45,7 +57,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 className={`num rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                   active ? "bg-brand-900 text-lime-accent" : "bg-brand-800 text-brand-200"
                 }`}
-                title={n.href === "/products" ? "Low / out of stock" : "Invoices with balance"}
+                title={countTitle}
               >
                 {count}
               </span>
@@ -115,12 +127,17 @@ export function Shell({ children }: { children: React.ReactNode }) {
         </div>
         <div className="ml-auto flex items-center gap-3">
           <span className="hidden text-sm text-[var(--ink-2)] sm:inline">{fmtDate(todayISO())}</span>
-          <div className="flex items-center gap-2 rounded-full bg-brand-50 py-1 pl-1 pr-3">
-            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-700 text-xs font-semibold text-white">
-              AD
-            </span>
-            <span className="hidden text-sm font-medium text-brand-900 sm:inline">Admin</span>
-          </div>
+          <label className="flex items-center gap-2 rounded-full bg-brand-50 py-1 pl-3 pr-2 text-sm">
+            <span className="hidden text-[var(--ink-2)] sm:inline">Working as</span>
+            <select
+              aria-label="Working as"
+              className="bg-transparent py-1 font-medium text-brand-900 outline-none"
+              value={role}
+              onChange={(e) => setRole(e.target.value as Role)}
+            >
+              {ROLES.map((r) => <option key={r} value={r}>{r === "Admin" ? "Main admin" : r}</option>)}
+            </select>
+          </label>
         </div>
       </header>
 

@@ -11,7 +11,7 @@ import { PaymentModal, SaleDetailModal } from "@/components/SaleForms";
 const BUCKETS = ["Not yet due", "1–30 days", "31–60 days", "60+ days"] as const;
 
 export default function ReceivablesPage() {
-  const { sales } = useStore();
+  const { sales, role } = useStore();
   const today = todayISO();
   const [customer, setCustomer] = useState<string>("All");
   const [paying, setPaying] = useState<Sale | null>(null);
@@ -140,9 +140,11 @@ export default function ReceivablesPage() {
                       <td className="td num text-right font-semibold text-amber-700">{money(remainingOf(s))}</td>
                       <td className="td"><StatusBadge status={statusOf(s)} /></td>
                       <td className="td text-right" onClick={(e) => e.stopPropagation()}>
-                        <button className="btn-light px-2.5 py-1 text-xs" onClick={() => setPaying(s)}>
-                          <Icon name="cash" className="h-3.5 w-3.5" /> Record payment
-                        </button>
+                        {role !== "Sales" && (
+                          <button className="btn-light px-2.5 py-1 text-xs" onClick={() => setPaying(s)}>
+                            <Icon name="cash" className="h-3.5 w-3.5" /> Record payment
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

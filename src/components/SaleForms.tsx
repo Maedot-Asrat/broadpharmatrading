@@ -8,16 +8,18 @@ import {
   addDays, computeTotals, fmtDate, warrantyLabel, isOverdue, money, paidOf, remainingOf, round2, statusOf, todayISO,
 } from "@/lib/format";
 
-type PayMode = "full" | "partial" | "none";
+/** Standard rate; Finance can switch to exempt on the invoice */
+const VAT_RATE = 15;
 
+/** Step 1, salesperson: what was sold, to whom, at what price */
 export function SaleFormModal({ open, onClose, presetProductId }: { open: boolean; onClose: () => void; presetProductId?: string }) {
-  const { products, sales, addSale, nextInvoiceNo, toast } = useStore();
+  const { products, sales, requests, requestSale, availableOf, toast } = useStore();
 
   const customers = useMemo(() => {
     const m = new Map<string, { tin: string; phone: string }>();
-    sales.forEach((s) => !m.has(s.customerName) && m.set(s.customerName, { tin: s.customerTin, phone: s.customerPhone }));
+    [...requests, ...sales].forEach((s) => !m.has(s.customerName) && m.set(s.customerName, { tin: s.customerTin, phone: s.customerPhone }));
     return m;
-  }, [sales]);
+  }, [sales, requests]);
 
   const blank = () => ({
     date: todayISO(),
@@ -25,17 +27,10 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
     quantity: 0,
     unitPrice: 0,
     discount: 0,
-    vatRate: 15,
-    vatReceiptNo: "",
     customerName: "",
     customerTin: "",
     customerPhone: "",
     salesPerson: "",
-    payMode: "full" as PayMode,
-    amountPaid: 0,
-    method: "Bank Transfer" as PaymentMethod,
-    payRef: "",
-    dueDate: addDays(todayISO(), 30),
     notes: "",
   });
   const [f, setF] = useState(blank);
@@ -53,11 +48,8 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
 
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
   const product = products.find((p) => p.id === f.productId);
-  const totals = computeTotals(f.quantity || 0, f.unitPrice || 0, f.discount || 0, f.vatRate || 0);
-  const paidNow = f.payMode === "full" ? totals.total : f.payMode === "partial" ? Math.min(f.amountPaid || 0, totals.total) : 0;
-  const remaining = round2(totals.total - paidNow);
-  const invoiceNo = nextInvoiceNo(f.date || todayISO());
-  const profit = product ? totals.subtotal - product.unitCost * (f.quantity || 0) : 0;
+  const totals = computeTotals(f.quantity || 0, f.unitPrice || 0, f.discount || 0, VAT_RATE);
+  const available = product ? availableOf(product) : 0;
 
   const pickProduct = (id: string) => {
     const p = products.find((x) => x.id === id);
@@ -73,18 +65,16 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
     const e: Record<string, string> = {};
     if (!product) e.productId = "Select a product";
     if (!f.quantity || f.quantity <= 0) e.quantity = "Enter quantity";
-    else if (product && f.quantity > product.quantity) e.quantity = `Only ${product.quantity} ${product.unit} in stock`;
+    else if (product && f.quantity > available) e.quantity = `Only ${available} ${product.unit} available`;
     if (!f.unitPrice || f.unitPrice <= 0) e.unitPrice = "Enter sold price";
     if (!f.customerName.trim()) e.customerName = "Customer is required";
-    if (!f.vatReceiptNo.trim()) e.vatReceiptNo = "VAT receipt / reference no. is required";
-    if (f.payMode === "partial" && (!f.amountPaid || f.amountPaid <= 0)) e.amountPaid = "Enter amount paid";
-    if (f.payMode === "partial" && f.amountPaid >= totals.total) e.amountPaid = "Amount equals total — choose 'Paid in full'";
+    if (!f.salesPerson.trim()) e.salesPerson = "Enter who is selling";
+    if (totals.total <= 0) e.discount = "Discount is larger than the price";
+    if (!f.date) e.date = "Enter the sale date";
     setErrors(e);
     if (Object.keys(e).length || !product) return;
 
-    const sale: Omit<Sale, "id"> = {
-      invoiceNo,
-      vatReceiptNo: f.vatReceiptNo.trim(),
+    requestSale({
       date: f.date,
       productId: product.id,
       productName: product.name,
@@ -92,21 +82,16 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
       unitPrice: round2(f.unitPrice),
       unitCost: product.unitCost,
       discount: round2(f.discount || 0),
-      vatRate: f.vatRate,
+      vatRate: VAT_RATE,
       ...totals,
       customerName: f.customerName.trim(),
       customerTin: f.customerTin.trim(),
       customerPhone: f.customerPhone.trim(),
       salesPerson: f.salesPerson.trim(),
-      dueDate: remaining > 0 ? f.dueDate : f.date,
-      payments:
-        paidNow > 0
-          ? [{ id: "p0", date: f.date, amount: round2(paidNow), method: f.method, reference: f.payRef.trim() }]
-          : [],
+      dueDate: addDays(f.date, 30),
       notes: f.notes.trim(),
-    };
-    addSale(sale);
-    toast(`Sale ${invoiceNo} recorded`);
+    });
+    toast("Sale sent to Finance to prepare the invoice");
     onClose();
   };
 
@@ -115,12 +100,12 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
       open={open}
       onClose={onClose}
       wide
-      title="Record new sale"
-      subtitle={`Invoice ${invoiceNo}`}
+      title="New sale"
+      subtitle="Goes to Finance for the invoice, then to the main admin for approval"
       footer={
         <>
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" onClick={save}>Save sale</button>
+          <button className="btn-primary" onClick={save}>Send to Finance</button>
         </>
       }
     >
@@ -129,7 +114,7 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
           <Section title="Product">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <Field label="Product *" error={errors.productId} className="col-span-2 sm:col-span-4"
-                hint={product ? `In stock: ${product.quantity} ${product.unit} · List price ${money(product.sellingPrice)} · Warranty ${warrantyLabel(product.warrantyMonths)}${product.requiresInstallation ? " · Installation required" : ""}` : undefined}>
+                hint={product ? `In store: ${product.quantity} ${product.unit}${available < product.quantity ? ` (${product.quantity - available} in sales in progress)` : ""} · Brand ${product.brand || "—"} · Latest batch ${product.lotNumber || "—"}${product.expDate ? `, exp. ${fmtDate(product.expDate)}` : ""} · List price ${money(product.sellingPrice)} · Warranty ${warrantyLabel(product.warrantyMonths)}${product.requiresInstallation ? " · Installation required" : ""}` : undefined}>
                 <select className="input" value={f.productId} onChange={(e) => pickProduct(e.target.value)}>
                   <option value="">Select product…</option>
                   {CATEGORIES.map((cat) => {
@@ -138,8 +123,8 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
                     return (
                       <optgroup key={cat} label={cat}>
                         {list.map((p) => (
-                          <option key={p.id} value={p.id} disabled={p.quantity <= 0}>
-                            {p.id} · {p.name} ({p.quantity} {p.unit}{p.quantity <= 0 ? " — out of stock" : ""})
+                          <option key={p.id} value={p.id} disabled={availableOf(p) <= 0}>
+                            {p.id} · {p.name} ({availableOf(p)} {p.unit} available)
                           </option>
                         ))}
                       </optgroup>
@@ -153,27 +138,18 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
               <Field label="Sold price / unit *" error={errors.unitPrice}>
                 <input type="number" step="0.01" className="input num" value={f.unitPrice || ""} onChange={(e) => set("unitPrice", Number(e.target.value))} />
               </Field>
-              <Field label="Discount (ETB)">
+              <Field label="Discount (ETB)" error={errors.discount}>
                 <input type="number" step="0.01" className="input num" value={f.discount || ""} onChange={(e) => set("discount", Number(e.target.value))} />
-              </Field>
-              <Field label="VAT rate (%)">
-                <select className="input" value={f.vatRate} onChange={(e) => set("vatRate", Number(e.target.value))}>
-                  <option value={15}>15% (standard)</option>
-                  <option value={0}>0% (exempt)</option>
-                </select>
               </Field>
             </div>
           </Section>
 
-          <Section title="Invoice & customer">
+          <Section title="Customer">
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-              <Field label="Sale date">
+              <Field label="Sale date *" error={errors.date}>
                 <input type="date" className="input" value={f.date} onChange={(e) => set("date", e.target.value)} />
               </Field>
-              <Field label="VAT receipt / ref. no. *" error={errors.vatReceiptNo}>
-                <input className="input font-mono" placeholder="FS00000000" value={f.vatReceiptNo} onChange={(e) => set("vatReceiptNo", e.target.value)} />
-              </Field>
-              <Field label="Sales person">
+              <Field label="Sales person *" error={errors.salesPerson} className="sm:col-span-2">
                 <input className="input" value={f.salesPerson} onChange={(e) => set("salesPerson", e.target.value)} />
               </Field>
               <Field label="Customer *" error={errors.customerName} className="col-span-2 sm:col-span-1">
@@ -191,53 +167,9 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
             </div>
           </Section>
 
-          <Section title="Payment" className="mb-0">
-            <div className="mb-4 grid grid-cols-3 gap-2">
-              {([
-                ["full", "Paid in full"],
-                ["partial", "Partially paid"],
-                ["none", "Not paid (credit)"],
-              ] as [PayMode, string][]).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  onClick={() => set("payMode", k)}
-                  className={`rounded-lg border px-3 py-2 text-sm font-medium transition ${
-                    f.payMode === k ? "border-brand-600 bg-brand-50 text-brand-800 ring-2 ring-brand-200" : "border-[var(--line)] text-[var(--ink-2)] hover:bg-brand-50"
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-              {f.payMode === "partial" && (
-                <Field label="Amount paid (ETB) *" error={errors.amountPaid}>
-                  <input type="number" step="0.01" className="input num" value={f.amountPaid || ""} onChange={(e) => set("amountPaid", Number(e.target.value))} />
-                </Field>
-              )}
-              {f.payMode !== "none" && (
-                <>
-                  <Field label="Payment method">
-                    <select className="input" value={f.method} onChange={(e) => set("method", e.target.value as PaymentMethod)}>
-                      {PAYMENT_METHODS.map((m) => <option key={m}>{m}</option>)}
-                    </select>
-                  </Field>
-                  <Field label="Payment ref. (TRX / cheque no.)">
-                    <input className="input font-mono" value={f.payRef} onChange={(e) => set("payRef", e.target.value)} />
-                  </Field>
-                </>
-              )}
-              {f.payMode !== "full" && (
-                <Field label="Balance due date">
-                  <input type="date" className="input" value={f.dueDate} onChange={(e) => set("dueDate", e.target.value)} />
-                </Field>
-              )}
-              <Field label="Notes" className="col-span-2 sm:col-span-4">
-                <input className="input" value={f.notes} onChange={(e) => set("notes", e.target.value)} />
-              </Field>
-            </div>
-          </Section>
+          <Field label="Notes for Finance">
+            <input className="input" value={f.notes} onChange={(e) => set("notes", e.target.value)} />
+          </Field>
         </div>
 
         {/* summary */}
@@ -248,19 +180,10 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
             <Row k={`${f.quantity || 0} × ${money(f.unitPrice || 0)}`} v={money((f.quantity || 0) * (f.unitPrice || 0))} />
             {f.discount > 0 && <Row k="Discount" v={"− " + money(f.discount)} />}
             <Row k="Subtotal (excl. VAT)" v={money(totals.subtotal)} />
-            <Row k={`VAT ${f.vatRate}%`} v={money(totals.vatAmount)} />
+            <Row k={`VAT ${VAT_RATE}%`} v={money(totals.vatAmount)} />
             <div className="my-2 border-t border-brand-700" />
             <Row k="Total" v={money(totals.total)} big />
-            <Row k="Paid now" v={money(paidNow)} />
-            <div className={`flex justify-between rounded-lg px-3 py-2 ${remaining > 0 ? "bg-amber-400/15 text-amber-200" : "bg-brand-800 text-lime-accent"}`}>
-              <dt>Remaining</dt>
-              <dd className="num font-semibold">{money(remaining)}</dd>
-            </div>
-            {product && f.quantity > 0 && (
-              <p className="pt-2 text-xs text-brand-300">
-                Est. gross profit: <span className="num font-semibold text-white">{money(profit)}</span>
-              </p>
-            )}
+            <p className="pt-2 text-xs text-brand-300">Stock only decreases after the main admin approves.</p>
           </dl>
         </aside>
       </div>
@@ -268,7 +191,7 @@ export function SaleFormModal({ open, onClose, presetProductId }: { open: boolea
   );
 }
 
-function Row({ k, v, big }: { k: string; v: string; big?: boolean }) {
+export function Row({ k, v, big }: { k: string; v: string; big?: boolean }) {
   return (
     <div className="flex justify-between gap-3">
       <dt>{k}</dt>
@@ -283,6 +206,8 @@ export function PaymentModal({ sale, onClose }: { sale: Sale | null; onClose: ()
   const [date, setDate] = useState(todayISO());
   const [method, setMethod] = useState<PaymentMethod>("Bank Transfer");
   const [ref, setRef] = useState("");
+  const [vat, setVat] = useState("");
+  const [vatErr, setVatErr] = useState("");
   const [err, setErr] = useState("");
 
   useEffect(() => {
@@ -290,6 +215,8 @@ export function PaymentModal({ sale, onClose }: { sale: Sale | null; onClose: ()
     setAmount(remainingOf(sale));
     setDate(todayISO());
     setRef("");
+    setVat("");
+    setVatErr("");
     setErr("");
   }, [sale]);
 
@@ -299,7 +226,9 @@ export function PaymentModal({ sale, onClose }: { sale: Sale | null; onClose: ()
   const save = () => {
     if (amount <= 0) return setErr("Enter an amount");
     if (amount > rem + 0.005) return setErr(`Cannot exceed remaining ${money(rem)}`);
-    addPayment(sale.id, { amount, date, method, reference: ref });
+    setErr("");
+    if (!sale.vatReceiptNo && !vat.trim()) return setVatErr("A VAT number is required once money is received");
+    addPayment(sale.id, { amount, date, method, reference: ref }, vat.trim());
     toast(`Payment of ${money(amount)} recorded for ${sale.invoiceNo}`);
     onClose();
   };
@@ -337,6 +266,11 @@ export function PaymentModal({ sale, onClose }: { sale: Sale | null; onClose: ()
         <Field label="Reference (TRX / cheque no.)">
           <input className="input font-mono" value={ref} onChange={(e) => setRef(e.target.value)} />
         </Field>
+        {!sale.vatReceiptNo && (
+          <Field label="VAT number *" error={vatErr} className="col-span-2">
+            <input className="input font-mono" placeholder="FS00000000" value={vat} onChange={(e) => setVat(e.target.value)} />
+          </Field>
+        )}
       </div>
       <div className="mt-3 flex gap-2">
         <button className="btn-light text-xs" onClick={() => setAmount(rem)}>Full balance</button>
@@ -364,7 +298,7 @@ export function SaleDetailModal({
   onClose: () => void;
   onPay: (s: Sale) => void;
 }) {
-  const { deleteSale, toast } = useStore();
+  const { deleteSale, role, toast } = useStore();
   if (!sale) return null;
   const status = statusOf(sale);
   const overdue = isOverdue(sale);
@@ -376,10 +310,10 @@ export function SaleDetailModal({
       onClose={onClose}
       wide
       title={`Invoice ${sale.invoiceNo}`}
-      subtitle={`${fmtDate(sale.date)} · VAT receipt ${sale.vatReceiptNo}`}
+      subtitle={`${fmtDate(sale.date)} · VAT no. ${sale.vatReceiptNo || "—"} · Approved ${fmtDate(sale.approvedOn)}`}
       footer={
         <>
-          <button
+          {role === "Admin" && <button
             className="btn-ghost mr-auto text-red-600 hover:text-red-700"
             onClick={() => {
               if (confirm(`Delete sale ${sale.invoiceNo}? Stock will be returned.`)) {
@@ -390,9 +324,9 @@ export function SaleDetailModal({
             }}
           >
             Delete sale
-          </button>
+          </button>}
           <button className="btn-ghost" onClick={() => window.print()}>Print</button>
-          {rem > 0 && <button className="btn-primary" onClick={() => onPay(sale)}>Record payment</button>}
+          {rem > 0 && role !== "Sales" && <button className="btn-primary" onClick={() => onPay(sale)}>Record payment</button>}
         </>
       }
     >
@@ -445,7 +379,7 @@ export function SaleDetailModal({
   );
 }
 
-function Info({ title, rows }: { title: string; rows: [string, string][] }) {
+export function Info({ title, rows }: { title: string; rows: [string, string][] }) {
   return (
     <div className="rounded-xl bg-brand-50/70 p-4">
       <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-brand-700">{title}</p>

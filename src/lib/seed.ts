@@ -151,6 +151,7 @@ export function generateSeed(today: string): SeedData {
       origin: c.origin,
       supplier: SUPPLIERS[c.brand] ?? "Global Medical Imports",
       lotNumber: lot(),
+      expDate: "",
       quantity: 0,
       unit: c.unit,
       unitCost: c.cost,
@@ -178,8 +179,13 @@ export function generateSeed(today: string): SeedData {
 
   const restock = (p: Product, date: string, qty: number, opening = false) => {
     const l = lot();
+    const seq = String(stockSeq++).padStart(5, "0");
+    const expDate = p.category === "Spare Parts & Accessories" ? addDays(date, 730) : ""; // machines do not expire
     stock.push({
-      id: `STK-${String(stockSeq++).padStart(5, "0")}`,
+      id: `STK-${seq}`,
+      invoiceNo: `PI-${date.slice(0, 4)}-${seq}`,
+      brand: p.brand,
+      expDate,
       productId: p.id,
       quantity: qty,
       unitCost: p.unitCost,
@@ -190,6 +196,7 @@ export function generateSeed(today: string): SeedData {
     });
     p.quantity += qty;
     p.lotNumber = l;
+    p.expDate = expDate;
     p.manufactureDate = addDays(date, -randInt(30, 180));
   };
 
@@ -252,6 +259,9 @@ export function generateSeed(today: string): SeedData {
 
       sales.push({
         id: `S-${sales.length + 1}`,
+        stage: "Approved",
+        returnNote: "",
+        approvedOn: date,
         invoiceNo: `INV-${y}-${String(invSeq[y]).padStart(5, "0")}`,
         vatReceiptNo: `FS${String(randInt(10000000, 99999999))}`,
         date,
@@ -279,7 +289,46 @@ export function generateSeed(today: string): SeedData {
     }
   }
 
-  return { products, stock, sales: sales.reverse() };
+  // a few sales still moving through the workflow; these have not touched stock
+  const open: Sale[] = products
+    .filter((p) => p.quantity >= 2)
+    .slice(0, 4)
+    .map((p, i) => {
+      const invoiced = i >= 2;
+      const cust = CUSTOMERS[i];
+      const t = computeTotals(1, p.sellingPrice, 0, 15);
+      const y = parseISO(today).getFullYear();
+      if (invoiced) invSeq[y] = (invSeq[y] ?? 0) + 1;
+      const deposit = i === 2 ? round2(t.total * 0.4) : 0;
+      return {
+        id: `S-${sales.length + 1 + i}`,
+        stage: invoiced ? "Awaiting approval" : "Awaiting invoice",
+        returnNote: "",
+        approvedOn: "",
+        invoiceNo: invoiced ? `INV-${y}-${String(invSeq[y]).padStart(5, "0")}` : "",
+        vatReceiptNo: deposit ? "FS20481375" : "",
+        date: today,
+        productId: p.id,
+        productName: p.name,
+        quantity: 1,
+        unitPrice: p.sellingPrice,
+        unitCost: p.unitCost,
+        discount: 0,
+        vatRate: 15,
+        ...t,
+        customerName: cust.name,
+        customerTin: cust.tin,
+        customerPhone: cust.phone,
+        salesPerson: SALES_PEOPLE[i],
+        dueDate: addDays(today, 30),
+        payments: deposit
+          ? [{ id: `PAY-${paySeq++}`, date: today, amount: deposit, method: "Bank Transfer", reference: "TRX481920" }]
+          : [],
+        notes: "",
+      };
+    });
+
+  return { products, stock, sales: [...open, ...sales.reverse()] };
 }
 
 export const EMPTY_PRODUCT = (today: string): Product => ({
@@ -293,6 +342,7 @@ export const EMPTY_PRODUCT = (today: string): Product => ({
   origin: "",
   supplier: "",
   lotNumber: "",
+  expDate: "",
   quantity: 0,
   unit: "Unit",
   unitCost: 0,

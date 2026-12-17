@@ -11,10 +11,10 @@ import { Card, StatCard, StatusBadge } from "@/components/ui";
 import { Icon } from "@/components/Icon";
 import { SparkArea } from "@/components/Charts";
 import { SaleFormModal } from "@/components/SaleForms";
-import { ProductFormModal } from "@/components/ProductForms";
+import { ReceiveStockModal } from "@/components/ProductForms";
 
 export default function Dashboard() {
-  const { products, sales, stock } = useStore();
+  const { products, sales, stock, requests, role } = useStore();
   const today = todayISO();
   const [saleOpen, setSaleOpen] = useState(false);
   const [prodOpen, setProdOpen] = useState(false);
@@ -58,10 +58,15 @@ export default function Dashboard() {
               Today: <b className="num text-white">{money0(todays.revenue)}</b> from {todays.count} invoices · {month.label}:{" "}
               <b className="num text-white">{money0(m.revenue)}</b>
             </p>
+            {requests.length > 0 && (
+              <Link href="/requests" className="mt-2 inline-block text-sm font-medium text-lime-accent hover:underline">
+                {requests.filter((s) => s.stage === "Awaiting invoice").length} awaiting invoice · {requests.filter((s) => s.stage === "Awaiting approval").length} awaiting approval →
+              </Link>
+            )}
           </div>
           <div className="relative flex gap-2">
-            <button className="btn bg-lime-accent text-brand-950 hover:bg-[#bbe99a]" onClick={() => setSaleOpen(true)}><Icon name="cart" /> New sale</button>
-            <button className="btn bg-brand-800 text-white hover:bg-brand-700" onClick={() => setProdOpen(true)}><Icon name="plus" /> Add product</button>
+            {role !== "Finance" && <button className="btn bg-lime-accent text-brand-950 hover:bg-[#bbe99a]" onClick={() => setSaleOpen(true)}><Icon name="cart" /> New sale</button>}
+            {role !== "Sales" && <button className="btn bg-brand-800 text-white hover:bg-brand-700" onClick={() => setProdOpen(true)}><Icon name="plus" /> Receive stock</button>}
           </div>
         </div>
       </div>
@@ -149,7 +154,7 @@ export default function Dashboard() {
       </div>
 
       <SaleFormModal open={saleOpen} onClose={() => setSaleOpen(false)} />
-      <ProductFormModal open={prodOpen} onClose={() => setProdOpen(false)} />
+      <ReceiveStockModal target={prodOpen ? "pick" : null} onClose={() => setProdOpen(false)} />
     </>
   );
 }

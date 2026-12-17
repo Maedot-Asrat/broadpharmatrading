@@ -7,25 +7,21 @@ import { CATEGORIES, CONDITIONS, EQUIPMENT_TYPES, UNITS, type Category, type Pro
 import { EMPTY_PRODUCT } from "@/lib/seed";
 import { money, round2, todayISO } from "@/lib/format";
 
-export function ProductFormModal({
-  open,
-  onClose,
-  editing,
-}: {
-  open: boolean;
-  onClose: () => void;
-  editing?: Product | null;
-}) {
-  const { products, addProduct, updateProduct, nextProductId, toast } = useStore();
+const NEW_ITEM = "__new__";
+
+/** Edit item details. New items and new stock both come in through ReceiveStockModal. */
+export function ProductFormModal({ onClose, editing }: { onClose: () => void; editing: Product | null }) {
+  const { products, updateProduct, toast } = useStore();
   const [p, setP] = useState<Product>(EMPTY_PRODUCT(todayISO()));
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (!open) return;
+    if (!editing) return;
     setErrors({});
-    setP(editing ? { ...editing } : { ...EMPTY_PRODUCT(todayISO()), id: nextProductId() });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, editing]);
+    setP({ ...editing });
+  }, [editing]);
+
+  if (!editing) return null;
 
   const set = <K extends keyof Product>(k: K, v: Product[K]) => setP((x) => ({ ...x, [k]: v }));
   const num = (v: string) => (v === "" ? 0 : Number(v));
@@ -36,43 +32,37 @@ export function ProductFormModal({
     const e: Record<string, string> = {};
     const id = p.id.trim().toUpperCase();
     if (!id) e.id = "Product ID is required";
-    else if (products.some((x) => x.id.toUpperCase() === id && x.id !== editing?.id)) e.id = "This ID is already used by another product";
+    else if (products.some((x) => x.id.toUpperCase() === id && x.id !== editing.id)) e.id = "This ID is already used by another product";
     if (!p.name.trim()) e.name = "Product name is required";
     if (p.unitCost <= 0) e.unitCost = "Enter the purchase cost";
     if (p.sellingPrice <= 0) e.sellingPrice = "Enter a selling price";
-    if (p.quantity < 0) e.quantity = "Quantity cannot be negative";
     if (p.warrantyMonths < 0) e.warrantyMonths = "Warranty cannot be negative";
     setErrors(e);
     if (Object.keys(e).length) return;
 
     const clean: Product = { ...p, id, unitCost: round2(p.unitCost), sellingPrice: round2(p.sellingPrice) };
-    if (editing) {
-      updateProduct(editing.id, clean);
-      toast(`${clean.name} updated`);
-    } else {
-      addProduct(clean);
-      toast(`${clean.name} added to stock`);
-    }
+    updateProduct(editing.id, clean);
+    toast(`${clean.name} updated`);
     onClose();
   };
 
   return (
     <Modal
-      open={open}
+      open
       onClose={onClose}
       wide
-      title={editing ? "Edit product" : "Add new product"}
-      subtitle={editing ? `${editing.id} · ${editing.name}` : "Register a machine or equipment item and its opening stock"}
+      title="Edit product"
+      subtitle={`${editing.id} · ${editing.name}`}
       footer={
         <>
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" onClick={save}>{editing ? "Save changes" : "Add product"}</button>
+          <button className="btn-primary" onClick={save}>Save changes</button>
         </>
       }
     >
       <Section title="Identification">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <Field label="Product ID *" error={errors.id} hint="Unique code, auto-suggested">
+          <Field label="Product ID *" error={errors.id} hint="Unique code">
             <input className="input font-mono" value={p.id} onChange={(e) => set("id", e.target.value)} />
           </Field>
           <Field label="Product name *" error={errors.name} className="sm:col-span-2">
@@ -108,12 +98,8 @@ export function ProductFormModal({
 
       <Section title="Stock & pricing (ETB)">
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          <Field
-            label={editing ? "Quantity in stock" : "Opening quantity *"}
-            error={errors.quantity}
-            hint={editing ? "Use Restock to add stock" : undefined}
-          >
-            <input type="number" min={0} className="input num" disabled={!!editing} value={p.quantity || ""} onChange={(e) => set("quantity", num(e.target.value))} />
+          <Field label="Quantity in store" hint="Use Receive stock to add">
+            <input type="number" className="input num" disabled value={p.quantity} />
           </Field>
           <Field label="Unit">
             <select className="input" value={p.unit} onChange={(e) => set("unit", e.target.value)}>
@@ -133,10 +119,13 @@ export function ProductFormModal({
           <Field label="Reorder level" hint="Alert when stock falls to this">
             <input type="number" min={0} className="input num" value={p.reorderLevel || ""} onChange={(e) => set("reorderLevel", num(e.target.value))} />
           </Field>
-          <Field label="Serial / lot number">
+          <Field label="Latest batch number">
             <input className="input font-mono" value={p.lotNumber} onChange={(e) => set("lotNumber", e.target.value)} />
           </Field>
-          <div className="col-span-2 flex items-end">
+          <Field label="Exp. date" hint="Empty = does not expire">
+            <input type="date" className="input" value={p.expDate} onChange={(e) => set("expDate", e.target.value)} />
+          </Field>
+          <div className="col-span-1 flex items-end">
             <div className="w-full rounded-lg bg-brand-50 px-3 py-2 text-sm">
               <span className="text-[var(--ink-2)]">Stock value at cost: </span>
               <span className="num font-semibold text-brand-900">{money(p.quantity * p.unitCost)}</span>
@@ -179,33 +168,92 @@ export function ProductFormModal({
   );
 }
 
-export function RestockModal({ product, onClose }: { product: Product | null; onClose: () => void }) {
-  const { restock, toast } = useStore();
-  const [qty, setQty] = useState(0);
-  const [cost, setCost] = useState(0);
-  const [date, setDate] = useState(todayISO());
-  const [lot, setLot] = useState("");
-  const [supplier, setSupplier] = useState("");
-  const [note, setNote] = useState("");
-  const [err, setErr] = useState("");
+type ReceiveTarget = Product | "pick" | null;
+
+/** Goods coming in. Pass a product to preselect it, or "pick" to choose an item or register a new one. */
+export function ReceiveStockModal({ target, onClose }: { target: ReceiveTarget; onClose: () => void }) {
+  const { products, receiveStock, nextProductId, toast } = useStore();
+  const blank = (p?: Product) => ({
+    date: todayISO(),
+    invoiceNo: "",
+    itemId: p?.id ?? "",
+    newName: "",
+    category: CATEGORIES[0] as Category,
+    quantity: 0,
+    unitCost: p?.unitCost ?? 0,
+    sellingPrice: p?.sellingPrice ?? 0,
+    brand: p?.brand ?? "",
+    batch: "",
+    expDate: "",
+    noExpiry: false,
+    supplier: p?.supplier ?? "",
+    note: "",
+  });
+  const [f, setF] = useState(() => blank());
+  const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    if (!product) return;
-    setQty(0);
-    setCost(product.unitCost);
-    setDate(todayISO());
-    setLot("");
-    setSupplier(product.supplier);
-    setNote("");
-    setErr("");
-  }, [product]);
+    if (!target) return;
+    setF(blank(target === "pick" ? undefined : target));
+    setErrors({});
+  }, [target]);
 
-  if (!product) return null;
+  if (!target) return null;
+
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((x) => ({ ...x, [k]: v }));
+  const isNew = f.itemId === NEW_ITEM;
+  const product = products.find((p) => p.id === f.itemId);
+
+  const pickItem = (id: string) => {
+    const p = products.find((x) => x.id === id);
+    setF((x) => ({
+      ...x,
+      itemId: id,
+      unitCost: p?.unitCost ?? 0,
+      sellingPrice: p?.sellingPrice ?? 0,
+      brand: p?.brand ?? "",
+      supplier: p?.supplier ?? "",
+    }));
+  };
 
   const save = () => {
-    if (qty <= 0) return setErr("Enter the quantity received");
-    restock({ productId: product.id, quantity: qty, unitCost: cost, date, lotNumber: lot, supplier, note: note || "Import shipment" });
-    toast(`Received ${qty} ${product.unit} of ${product.name}`);
+    const e: Record<string, string> = {};
+    const name = f.newName.trim();
+    if (!f.date) e.date = "Enter the date received";
+    if (!f.invoiceNo.trim()) e.invoiceNo = "Invoice number is required";
+    if (!isNew && !product) e.itemId = "Select an item";
+    if (isNew && !name) e.newName = "Enter the item name";
+    else if (isNew && products.some((p) => p.name.toLowerCase() === name.toLowerCase() && p.brand.toLowerCase() === f.brand.trim().toLowerCase()))
+      e.newName = "Already in the store. Select it from the item list";
+    if (f.quantity <= 0) e.quantity = "Enter the quantity received";
+    if (f.unitCost <= 0) e.unitCost = "Enter the price";
+    if (isNew && f.sellingPrice <= 0) e.sellingPrice = "Enter a selling price";
+    if (!f.brand.trim()) e.brand = "Brand is required";
+    if (!f.batch.trim()) e.batch = "Batch number is required";
+    if (!f.noExpiry && !f.expDate) e.expDate = "Enter the date, or tick 'Does not expire'";
+    else if (!f.noExpiry && f.expDate <= f.date) e.expDate = "Already expired on the date received";
+    setErrors(e);
+    if (Object.keys(e).length) return;
+
+    const id = product?.id ?? nextProductId();
+    receiveStock(
+      {
+        productId: id,
+        quantity: f.quantity,
+        unitCost: round2(f.unitCost),
+        date: f.date,
+        invoiceNo: f.invoiceNo.trim(),
+        brand: f.brand.trim(),
+        lotNumber: f.batch.trim(),
+        expDate: f.noExpiry ? "" : f.expDate,
+        supplier: f.supplier.trim(),
+        note: f.note.trim() || (isNew ? "Opening stock" : "Delivery"),
+      },
+      isNew
+        ? { ...EMPTY_PRODUCT(f.date), id, name, category: f.category, sellingPrice: round2(f.sellingPrice) }
+        : undefined
+    );
+    toast(`Received ${f.quantity} × ${product?.name ?? name}`);
     onClose();
   };
 
@@ -213,38 +261,76 @@ export function RestockModal({ product, onClose }: { product: Product | null; on
     <Modal
       open
       onClose={onClose}
-      title="Restock product"
-      subtitle={`${product.id} · ${product.name} — currently ${product.quantity} ${product.unit}`}
+      wide
+      title="Receive stock"
+      subtitle="Register a product or machine brought to the store"
       footer={
         <>
           <button className="btn-ghost" onClick={onClose}>Cancel</button>
-          <button className="btn-primary" onClick={save}>Add to stock</button>
+          <button className="btn-primary" onClick={save}>Add to store</button>
         </>
       }
     >
-      <div className="grid grid-cols-2 gap-4">
-        <Field label={`Quantity received (${product.unit}) *`} error={err}>
-          <input type="number" min={1} className="input num" value={qty || ""} onChange={(e) => setQty(Number(e.target.value))} autoFocus />
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+        <Field label="Date received *" error={errors.date}>
+          <input type="date" className="input" value={f.date} onChange={(e) => set("date", e.target.value)} />
         </Field>
-        <Field label="Landed unit cost (ETB)">
-          <input type="number" step="0.01" className="input num" value={cost || ""} onChange={(e) => setCost(Number(e.target.value))} />
+        <Field label="Invoice number *" error={errors.invoiceNo} hint="From the supplier">
+          <input className="input font-mono" value={f.invoiceNo} onChange={(e) => set("invoiceNo", e.target.value)} />
         </Field>
-        <Field label="Date received">
-          <input type="date" className="input" value={date} onChange={(e) => setDate(e.target.value)} />
+        <Field label="Item *" error={errors.itemId} className="col-span-2">
+          <select className="input" value={f.itemId} onChange={(e) => pickItem(e.target.value)}>
+            <option value="">Select item…</option>
+            <option value={NEW_ITEM}>+ New item, not in the store yet</option>
+            {products.map((p) => (
+              <option key={p.id} value={p.id}>{p.id} · {p.name} ({p.quantity} {p.unit})</option>
+            ))}
+          </select>
         </Field>
-        <Field label="Serial / lot number">
-          <input className="input font-mono" value={lot} onChange={(e) => setLot(e.target.value)} />
+        {isNew && (
+          <>
+            <Field label="New item name *" error={errors.newName} className="col-span-2">
+              <input className="input" value={f.newName} onChange={(e) => set("newName", e.target.value)} />
+            </Field>
+            <Field label="Category">
+              <select className="input" value={f.category} onChange={(e) => set("category", e.target.value as Category)}>
+                {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+              </select>
+            </Field>
+            <Field label="Selling price (ETB) *" error={errors.sellingPrice}>
+              <input type="number" min={0} step="0.01" className="input num" value={f.sellingPrice || ""} onChange={(e) => set("sellingPrice", Number(e.target.value))} />
+            </Field>
+          </>
+        )}
+        <Field label="Quantity *" error={errors.quantity}>
+          <input type="number" min={1} className="input num" value={f.quantity || ""} onChange={(e) => set("quantity", Number(e.target.value))} />
         </Field>
+        <Field label="Price / unit (ETB) *" error={errors.unitCost} hint="What you paid">
+          <input type="number" min={0} step="0.01" className="input num" value={f.unitCost || ""} onChange={(e) => set("unitCost", Number(e.target.value))} />
+        </Field>
+        <Field label="Brand *" error={errors.brand}>
+          <input className="input" value={f.brand} onChange={(e) => set("brand", e.target.value)} />
+        </Field>
+        <Field label="Batch number *" error={errors.batch}>
+          <input className="input font-mono" value={f.batch} onChange={(e) => set("batch", e.target.value)} />
+        </Field>
+        <Field label={f.noExpiry ? "Exp. date" : "Exp. date *"} error={errors.expDate}>
+          <input type="date" className="input disabled:opacity-50" disabled={f.noExpiry} value={f.noExpiry ? "" : f.expDate} onChange={(e) => set("expDate", e.target.value)} />
+        </Field>
+        <label className="flex items-center gap-2 self-start pt-7 text-sm">
+          <input type="checkbox" className="h-4 w-4 accent-brand-700" checked={f.noExpiry} onChange={(e) => set("noExpiry", e.target.checked)} />
+          Does not expire
+        </label>
         <Field label="Supplier">
-          <input className="input" value={supplier} onChange={(e) => setSupplier(e.target.value)} />
+          <input className="input" value={f.supplier} onChange={(e) => set("supplier", e.target.value)} />
         </Field>
-        <Field label="Note / GRN / customs ref.">
-          <input className="input" value={note} onChange={(e) => setNote(e.target.value)} />
+        <Field label="Note">
+          <input className="input" value={f.note} onChange={(e) => set("note", e.target.value)} />
         </Field>
       </div>
       <div className="mt-4 rounded-lg bg-brand-50 px-3 py-2 text-sm text-[var(--ink-2)]">
-        New stock level: <b className="num text-brand-900">{product.quantity + (qty || 0)} {product.unit}</b> · Purchase value:{" "}
-        <b className="num text-brand-900">{money((qty || 0) * cost)}</b>
+        New stock level: <b className="num text-brand-900">{(product?.quantity ?? 0) + f.quantity}</b> · Purchase value:{" "}
+        <b className="num text-brand-900">{money(f.quantity * f.unitCost)}</b>
       </div>
     </Modal>
   );

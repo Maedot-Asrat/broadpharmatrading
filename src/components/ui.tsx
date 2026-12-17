@@ -110,6 +110,9 @@ export function StatusBadge({ status }: { status: string }) {
     "Out of stock": ["red", "✕"],
     "Slow moving": ["amber", "◷"],
     Overdue: ["red", "!"],
+    "Awaiting invoice": ["amber", "◷"],
+    "Awaiting approval": ["blue", "◷"],
+    "Sent back": ["red", "↩"],
   };
   const [tone, glyph] = map[status] ?? ["gray", "•"];
   return (

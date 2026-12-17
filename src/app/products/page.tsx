@@ -4,26 +4,25 @@ import { useMemo, useState } from "react";
 import { useStore } from "@/lib/store";
 import { CATEGORIES, type Product } from "@/lib/types";
 import {
-  SLOW_MOVING_DAYS, daysBetween, daysSinceSold, downloadCSV, fmtDate, int, isSlowMoving, lastSoldMap, money, money0,
+  SLOW_MOVING_DAYS, daysBetween, daysSinceSold, downloadCSV, expiryTone, fmtDate, int, isSlowMoving, lastSoldMap, money, money0,
   stockStatus, todayISO, warrantyLabel,
 } from "@/lib/format";
 import { Badge, Card, Empty, Modal, PageHeader, StatCard, StatusBadge } from "@/components/ui";
 import { Icon } from "@/components/Icon";
-import { ProductFormModal, RestockModal } from "@/components/ProductForms";
+import { ProductFormModal, ReceiveStockModal } from "@/components/ProductForms";
 import { SaleFormModal } from "@/components/SaleForms";
 
 const FILTERS = ["All", "In stock", "Low stock", "Out of stock", "Slow moving"] as const;
 type SortKey = "id" | "name" | "quantity" | "value" | "sellingPrice" | "dateAdded";
 
 export default function ProductsPage() {
-  const { products, stock, sales, deleteProduct, toast } = useStore();
+  const { products, stock, sales, role, availableOf, deleteProduct, toast } = useStore();
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("All");
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>("All");
   const [sort, setSort] = useState<{ k: SortKey; dir: 1 | -1 }>({ k: "id", dir: 1 });
-  const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
-  const [restocking, setRestocking] = useState<Product | null>(null);
+  const [restocking, setRestocking] = useState<Product | "pick" | null>(null);
   const [viewing, setViewing] = useState<Product | null>(null);
   const [sellId, setSellId] = useState<string | null>(null);
 
@@ -69,8 +68,8 @@ export default function ProductsPage() {
 
   const exportCSV = () =>
     downloadCSV(`broadpharma-products-${today}.csv`, [
-      ["Product ID", "Name", "Brand", "Model", "Category", "Type", "Specifications", "Origin", "Serial / lot", "Quantity", "Unit", "Unit cost", "Selling price", "Stock value", "Reorder level", "Warranty (months)", "Condition", "Installation", "Manufacture date", "Date added", "Location", "Supplier"],
-      ...rows.map((p) => [p.id, p.name, p.brand, p.model, p.category, p.type, p.specs, p.origin, p.lotNumber, p.quantity, p.unit, p.unitCost, p.sellingPrice, p.quantity * p.unitCost, p.reorderLevel, p.warrantyMonths, p.condition, p.requiresInstallation ? "Yes" : "No", p.manufactureDate, p.dateAdded, p.location, p.supplier]),
+      ["Product ID", "Name", "Brand", "Model", "Category", "Type", "Specifications", "Origin", "Latest batch", "Exp. date", "Quantity", "Unit", "Unit cost", "Selling price", "Stock value", "Reorder level", "Warranty (months)", "Condition", "Installation", "Manufacture date", "Date added", "Location", "Supplier"],
+      ...rows.map((p) => [p.id, p.name, p.brand, p.model, p.category, p.type, p.specs, p.origin, p.lotNumber, p.expDate, p.quantity, p.unit, p.unitCost, p.sellingPrice, p.quantity * p.unitCost, p.reorderLevel, p.warrantyMonths, p.condition, p.requiresInstallation ? "Yes" : "No", p.manufactureDate, p.dateAdded, p.location, p.supplier]),
     ]);
 
   return (
@@ -81,9 +80,11 @@ export default function ProductsPage() {
         actions={
           <>
             <button className="btn-ghost" onClick={exportCSV}><Icon name="download" /> Export CSV</button>
-            <button className="btn-primary" onClick={() => { setEditing(null); setFormOpen(true); }}>
-              <Icon name="plus" /> Add product
-            </button>
+            {role !== "Sales" && (
+              <button className="btn-primary" onClick={() => setRestocking("pick")}>
+                <Icon name="plus" /> Receive stock
+              </button>
+            )}
           </>
         }
       />
@@ -99,7 +100,7 @@ export default function ProductsPage() {
         <div className="flex flex-col gap-3 border-b border-[var(--line)] p-4 lg:flex-row lg:items-center">
           <div className="relative flex-1">
             <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--ink-3)]" />
-            <input className="input pl-9" placeholder="Search by ID, name, model, brand, serial…" value={q} onChange={(e) => setQ(e.target.value)} />
+            <input className="input pl-9" placeholder="Search by ID, name, model, brand, batch…" value={q} onChange={(e) => setQ(e.target.value)} />
           </div>
           <select className="input lg:w-60" value={cat} onChange={(e) => setCat(e.target.value)}>
             <option>All</option>
@@ -122,7 +123,7 @@ export default function ProductsPage() {
                 {th("id", "ID")}
                 {th("name", "Product")}
                 <th className="th">Category</th>
-                <th className="th">Serial / lot</th>
+                <th className="th">Latest batch / exp.</th>
                 {th("quantity", "Qty", true)}
                 <th className="th text-right">Cost</th>
                 {th("sellingPrice", "Price", true)}
@@ -149,7 +150,12 @@ export default function ProductsPage() {
                       </span>
                     </td>
                     <td className="td text-[var(--ink-2)]">{p.category}</td>
-                    <td className="td font-mono text-xs">{p.lotNumber}</td>
+                    <td className="td text-xs">
+                      <span className="block font-mono">{p.lotNumber || "—"}</span>
+                      <span className={expiryTone(p.expDate, today) || "text-[var(--ink-3)]"}>
+                        {p.expDate ? `Exp. ${fmtDate(p.expDate)}` : "No expiry"}
+                      </span>
+                    </td>
                     <td className="td num text-right">
                       <span className={`font-semibold ${st === "In stock" ? "text-brand-950" : st === "Low stock" ? "text-amber-700" : "text-red-600"}`}>{int(p.quantity)}</span>
                       <span className="ml-1 text-xs text-[var(--ink-3)]">{p.unit}</span>
@@ -167,18 +173,18 @@ export default function ProductsPage() {
                     </td>
                     <td className="td text-right">
                       <div className="flex justify-end gap-0.5">
-                        <button className="icon-btn" title="Sell" onClick={() => setSellId(p.id)} disabled={p.quantity <= 0}><Icon name="cart" /></button>
-                        <button className="icon-btn" title="Restock" onClick={() => setRestocking(p)}><Icon name="truck" /></button>
-                        <button className="icon-btn" title="Edit" onClick={() => { setEditing(p); setFormOpen(true); }}><Icon name="edit" /></button>
-                        <button className="icon-btn hover:!bg-red-50 hover:!text-red-600" title="Delete"
+                        <button className="icon-btn" title="Sell" onClick={() => setSellId(p.id)} disabled={role === "Finance" || availableOf(p) <= 0}><Icon name="cart" /></button>
+                        {role !== "Sales" && <button className="icon-btn" title="Receive stock" onClick={() => setRestocking(p)}><Icon name="truck" /></button>}
+                        {role !== "Sales" && <button className="icon-btn" title="Edit" onClick={() => setEditing(p)}><Icon name="edit" /></button>}
+                        {role === "Admin" && <button className="icon-btn hover:!bg-red-50 hover:!text-red-600" title="Delete"
                           onClick={() => {
                             const hasSales = sales.some((s) => s.productId === p.id);
                             if (!confirm(hasSales ? `${p.name} has sales history. Delete anyway?` : `Delete ${p.name}?`)) return;
-                            deleteProduct(p.id);
-                            toast(`${p.name} deleted`);
+                            const err = deleteProduct(p.id);
+                            toast(err ?? `${p.name} deleted`, err ? "err" : "ok");
                           }}>
                           <Icon name="trash" />
-                        </button>
+                        </button>}
                       </div>
                     </td>
                   </tr>
@@ -193,8 +199,8 @@ export default function ProductsPage() {
         </div>
       </Card>
 
-      <ProductFormModal open={formOpen} onClose={() => setFormOpen(false)} editing={editing} />
-      <RestockModal product={restocking} onClose={() => setRestocking(null)} />
+      <ProductFormModal onClose={() => setEditing(null)} editing={editing} />
+      <ReceiveStockModal target={restocking} onClose={() => setRestocking(null)} />
       <SaleFormModal open={!!sellId} presetProductId={sellId ?? undefined} onClose={() => setSellId(null)} />
       {viewing && (
         <ProductDetail
@@ -226,7 +232,7 @@ function ProductDetail({
   const specs: [string, string][] = [
     ["Brand", p.brand], ["Model", p.model], ["Category", p.category],
     ["Equipment type", p.type], ["Specifications", p.specs], ["Country of origin", p.origin],
-    ["Supplier", p.supplier], ["Serial / lot", p.lotNumber], ["Condition", p.condition],
+    ["Supplier", p.supplier], ["Latest batch", p.lotNumber], ["Exp. date", p.expDate ? fmtDate(p.expDate) : "Does not expire"], ["Condition", p.condition],
     ["Manufactured", fmtDate(p.manufactureDate)], ["Warranty", warrantyLabel(p.warrantyMonths)], ["Date added", fmtDate(p.dateAdded)],
     ["Location", p.location], ["Installation", p.requiresInstallation ? "On-site installation & training" : "Not required"], ["Reorder level", `${p.reorderLevel} ${p.unit}`],
   ];
@@ -249,14 +255,17 @@ function ProductDetail({
       </div>
       {p.notes && <p className="mt-4 text-sm text-[var(--ink-2)]"><b>Notes:</b> {p.notes}</p>}
       <h4 className="mb-2 mt-6 text-xs font-semibold uppercase tracking-wider text-brand-700">Stock received</h4>
-      <div className="max-h-56 overflow-y-auto rounded-xl border border-[var(--line)]">
+      <div className="max-h-56 overflow-auto rounded-xl border border-[var(--line)]">
         <table className="w-full text-sm">
-          <thead className="sticky top-0 bg-brand-50"><tr><th className="th">Date</th><th className="th">Serial / lot</th><th className="th">Note</th><th className="th text-right">Qty</th><th className="th text-right">Unit cost</th></tr></thead>
+          <thead className="sticky top-0 bg-brand-50"><tr><th className="th">Date</th><th className="th">Invoice</th><th className="th">Brand</th><th className="th">Batch</th><th className="th">Exp. date</th><th className="th">Note</th><th className="th text-right">Qty</th><th className="th text-right">Unit cost</th></tr></thead>
           <tbody className="divide-y divide-[var(--line)]">
             {[...stock].sort((a, b) => (a.date < b.date ? 1 : -1)).map((s) => (
               <tr key={s.id}>
                 <td className="td">{fmtDate(s.date)}</td>
+                <td className="td font-mono text-xs">{s.invoiceNo || "—"}</td>
+                <td className="td">{s.brand || "—"}</td>
                 <td className="td font-mono text-xs">{s.lotNumber || "—"}</td>
+                <td className={`td ${expiryTone(s.expDate, today)}`}>{fmtDate(s.expDate)}</td>
                 <td className="td text-[var(--ink-2)]"><Badge tone={s.note === "Opening stock" ? "blue" : "green"}>{s.note}</Badge></td>
                 <td className="td num text-right font-medium">+{int(s.quantity)}</td>
                 <td className="td num text-right">{money(s.unitCost)}</td>
